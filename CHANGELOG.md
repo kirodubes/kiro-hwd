@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 2026.11.30
+
+### What Changed
+- Synced with upstream CachyOS chwd `93a2117..90ece32`. No card was added or removed: the four NVIDIA ID lists are
+  unchanged, so every machine lands on the same profile as before. Only the pin in `ids/UPSTREAM` moves.
+
+### Technical Details
+- `90ece32` (profiles/graphic_drivers: install VA-API drivers for 0380 class, #302) changes chwd's Intel VA-API pick:
+  it also matches Intel GPUs of PCI class 0380 and skips the ID lookup when no Intel device is found. Ignored, as
+  decided with Erik: kiro-hwd is NVIDIA-only and has no Intel VA-API handling.
+
+### Files Modified
+- `usr/share/kiro-hwd/ids/UPSTREAM`
+- `CHANGELOG.md`
+
 ## 2026.11.28
 
 ### What Changed
