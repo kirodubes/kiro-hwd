@@ -1,4 +1,4 @@
-"""Command line: kiro-hwd detect | kiro-hwd install [--dry-run] | kiro-hwd power | kiro-hwd flip-fix."""
+"""Command line: kiro-hwd detect | install [--dry-run] | power | flip-fix | drm-wait."""
 
 import argparse
 import os
@@ -43,6 +43,18 @@ def _turing_ids() -> set[str]:
 def _modprobe_dir() -> Path:
     # Test hook, like KIRO_HWD_SYSFS: write the modprobe file somewhere harmless
     return Path(os.environ.get("KIRO_HWD_MODPROBE_DIR", str(apply.MODPROBE_DIR)))
+
+
+def _etc() -> Path:
+    # Test hook, like KIRO_HWD_MODPROBE_DIR: write the drm-wait files under a harmless root
+    return Path(os.environ.get("KIRO_HWD_ETC", str(apply.ETC)))
+
+
+def _print_drm_wait(written: list[Path], removed: list[Path]) -> None:
+    for path in written:
+        print(f"Wrote    {path}")
+    for path in removed:
+        print(f"Removed  {path}")
 
 
 def _print_choice(choice: profiles.Choice, gpus: list[detect.Gpu]) -> None:
@@ -99,6 +111,36 @@ def cmd_flip_fix(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_drm_wait(args: argparse.Namespace) -> int:
+    """Make the login screen wait for the installed NVIDIA driver (offline; the installer and upgrades run it)."""
+    mark = Path(os.environ.get("KIRO_HWD_DRM_WAIT_MARK", str(apply.DRM_WAIT_MARK)))
+    if args.once and mark.exists():
+        print(f"Nothing to do (done once before, see {mark})")
+        return 0
+    choice, _prime, _gpus = _choice(_data_dir())
+    reason = apply.drm_wait_skip_reason(choice, apply.installed_packages())
+    if reason:
+        print(f"Nothing to do ({reason})")
+        return 0
+    etc = _etc()
+    written, removed, initramfs = apply.write_drm_wait(choice, etc)
+    _print_drm_wait(written, removed)
+    _mark(mark)
+    # The installer passes --no-initramfs: its initcpio job builds the image right after.
+    if initramfs and not args.no_initramfs and etc == apply.ETC:
+        subprocess.run(["mkinitcpio", "-P"], check=True)
+    return 0
+
+
+def _mark(path: Path) -> None:
+    # remembered, so a package upgrade never puts a file back after someone removed it
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("kiro-hwd drm-wait ran on this system; `kiro-hwd drm-wait --once` does nothing from now on.\n")
+    except OSError:
+        pass
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     """Install the driver for the chosen profile."""
     if not args.dry_run and os.geteuid() != 0:
@@ -140,7 +182,9 @@ def cmd_install(args: argparse.Namespace) -> int:
         subprocess.run(["pacman", "--config", str(conf), "-S", "--needed", "--noconfirm",
                         *[f"{repo}/{pkg}" for repo, pkg in found]], check=True)
 
-    for path in apply.write_mkinitcpio(choice) + apply.write_modprobe(choice, _turing_ids(), _modprobe_dir()):
+    written, removed, _initramfs = apply.write_drm_wait(choice, _etc())
+    _print_drm_wait(written, removed)
+    for path in apply.write_modprobe(choice, _turing_ids(), _modprobe_dir()):
         print(f"Wrote    {path}")
     flip, _changed = apply.write_flip_fix(apply.nvidia_utils_version(), _modprobe_dir())
     if flip:
@@ -165,6 +209,10 @@ def main(argv: list[str] | None = None) -> int:
     flip = sub.add_parser("flip-fix", help="write or remove the NVIDIA 620 flip-timeout option")
     flip.add_argument("--no-initramfs", action="store_true", help="never run mkinitcpio (used by the pacman hook)")
     flip.set_defaults(func=cmd_flip_fix)
+    wait = sub.add_parser("drm-wait", help="make the login screen wait for the installed NVIDIA driver (offline)")
+    wait.add_argument("--no-initramfs", action="store_true", help="never run mkinitcpio (used by the installer)")
+    wait.add_argument("--once", action="store_true", help="only if drm-wait never ran here before (package upgrades)")
+    wait.set_defaults(func=cmd_drm_wait)
     args = parser.parse_args(argv)
     if args.version:
         print(_version())

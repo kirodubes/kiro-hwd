@@ -123,12 +123,74 @@ class ApplyTests(unittest.TestCase):
         installed = {"nvidia-utils", "nvidia-prime", "nvidia-580xx-utils", "mesa"}
         self.assertEqual(apply.conflicting_drivers(installed, wanted), ["nvidia-utils"])
 
-    def test_mkinitcpio_desktop_drops_kms_prime_keeps_it(self):
-        desktop = apply.write_mkinitcpio(profiles.Choice(self.open, self.gpu), self.root)
-        self.assertEqual([p.name for p in desktop], ["10-kiro-hwd.conf", "10-kiro-hwd-kms.conf"])
-        prime = apply.write_mkinitcpio(profiles.Choice(self.open, self.gpu, prime=True), self.root)
-        self.assertEqual([p.name for p in prime], ["10-kiro-hwd.conf"])
-        self.assertFalse((self.root / "10-kiro-hwd-kms.conf").exists())
+    def test_drm_wait_desktop_drops_kms_prime_keeps_it(self):
+        etc = self.root / "etc"
+        written, removed, initramfs = apply.write_drm_wait(profiles.Choice(self.open, self.gpu), etc)
+        names = sorted(p.name for p in written)
+        self.assertEqual(names, ["10-kiro-hwd-kms.conf", "10-kiro-hwd-nvidia.conf", "71-kiro-hwd-nvidia-drm.rules",
+                                 "kiro-hwd-nvidia-drm.target", "kiro-hwd-nvidia.conf"])
+        self.assertEqual((removed, initramfs), ([], True))
+        target = (etc / "systemd/system/kiro-hwd-nvidia-drm.target").read_text()
+        self.assertIn("After=sys-module-nvidia_drm.device", target)
+        self.assertIn("JobTimeoutSec=60s", target)
+        dropin = (etc / "systemd/system/display-manager.service.d/10-kiro-hwd-nvidia.conf").read_text()
+        self.assertIn("Wants=kiro-hwd-nvidia-drm.target", dropin)
+        self.assertIn('KERNEL=="nvidia_drm", TAG+="systemd"',
+                      (etc / "udev/rules.d/71-kiro-hwd-nvidia-drm.rules").read_text())
+        # the same again changes nothing in the initramfs
+        self.assertEqual(apply.write_drm_wait(profiles.Choice(self.open, self.gpu), etc)[2], False)
+        # a PRIME laptop keeps the kms hook (its iGPU needs it): the file goes, the initramfs changes
+        _w, removed, initramfs = apply.write_drm_wait(profiles.Choice(self.open, self.gpu, prime=True), etc)
+        self.assertEqual(([p.name for p in removed], initramfs), (["10-kiro-hwd-kms.conf"], True))
+        self.assertFalse((etc / "mkinitcpio.conf.d/10-kiro-hwd-kms.conf").exists())
+
+    def test_drm_wait_removes_only_kiro_hwds_own_early_kms_file(self):
+        conf_dir = self.root / "etc/mkinitcpio.conf.d"
+        conf_dir.mkdir(parents=True)
+        old = conf_dir / apply.OLD_EARLY_KMS
+        old.write_text(apply.HEADER + "MODULES+=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)\n")
+        _w, removed, _i = apply.write_drm_wait(profiles.Choice(self.open, self.gpu), self.root / "etc")
+        self.assertEqual(removed, [old])
+        old.write_text("MODULES+=(nvidia_drm)  # my own\n")
+        _w, removed, _i = apply.write_drm_wait(profiles.Choice(self.open, self.gpu), self.root / "etc")
+        self.assertEqual(removed, [])
+        self.assertTrue(old.exists())
+
+    def test_drm_wait_only_with_an_nvidia_driver_and_gpu(self):
+        desktop = profiles.Choice(self.open, self.gpu)
+        nouveau = profiles.Choice(profiles.Profile("nouveau", "open", [], [], headers=False), self.gpu)
+        self.assertIsNone(apply.drm_wait_skip_reason(desktop, {"nvidia-utils", "mesa"}))
+        self.assertIsNone(apply.drm_wait_skip_reason(desktop, {"nvidia-580xx-utils"}))
+        self.assertIn("no NVIDIA driver", apply.drm_wait_skip_reason(desktop, {"mesa", "nvidia-prime"}))
+        self.assertIn("no GPU", apply.drm_wait_skip_reason(nouveau, {"nvidia-utils"}))
+        self.assertIn("no GPU", apply.drm_wait_skip_reason(profiles.Choice(None, None), {"nvidia-utils"}))
+
+    def test_drm_wait_command_runs_once_and_respects_a_removed_file(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        from kiro_hwd import cli
+        sysfs = fake_sysfs(self.root / "sys", ("0000:01:00.0", "0x10de", "0x1f08", "0x030000"))
+        etc, mark = self.root / "etc", self.root / "drm-wait-done"
+        env = {"KIRO_HWD_SYSFS": str(sysfs), "KIRO_HWD_CHASSIS": "3", "KIRO_HWD_ETC": str(etc),
+               "KIRO_HWD_DRM_WAIT_MARK": str(mark)}
+
+        def run(*argv):
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, env), redirect_stdout(out), \
+                    mock.patch.object(apply, "installed_packages", return_value={"nvidia-utils"}):
+                self.assertEqual(cli.main(["drm-wait", "--no-initramfs", *argv]), 0)
+            return out.getvalue()
+
+        dropin = etc / "systemd/system/display-manager.service.d/10-kiro-hwd-nvidia.conf"
+        self.assertIn("Wrote", run("--once"))
+        self.assertTrue(dropin.is_file() and mark.is_file())
+        dropin.unlink()
+        self.assertIn("done once before", run("--once"))
+        self.assertFalse(dropin.exists())
+        self.assertIn("Wrote", run())
 
     def test_turing_list_has_gpus_only(self):
         turing = profiles.load_id_file(DATA / "turing.ids")

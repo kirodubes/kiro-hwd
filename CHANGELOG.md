@@ -3,6 +3,42 @@
 ## 2026.11.30
 
 ### What Changed
+- **The login screen now waits for the NVIDIA driver** (`kiro-hwd drm-wait`, also run by `install`). On riker
+  (2026-11-30) three installs from the normal NVIDIA boot entry showed SDDM "Failed to read display number from
+  pipe" after a kernel update, one with a black screen: Xorg started at 12.70 s while nvidia-modeset was still
+  loading (12.66–12.80 s) and crashed in modesetting. Those installs never ran kiro-hwd.
+- No early KMS any more: the NVIDIA modules stay out of the initramfs. Early loading breaks hibernation (Arch wiki,
+  NVIDIA "Early loading" note) and made the initramfs ~100 MB instead of ~20 MB. CachyOS made the same switch
+  (chwd ea6252d, 2026-09-27, "Eliminate early KMS usage in favor of proper systemd chainload"); Manjaro and Garuda
+  load nvidia_drm from modules-load.d. Erik chose the wait over early KMS (2026-11-30).
+- Package upgrades run `drm-wait --once`: existing installs get it once, a file someone removed stays removed, and
+  kiro-hwd's old `10-kiro-hwd.conf` early-KMS file goes.
+
+### Technical Details
+- `apply.write_drm_wait()`: udev rule `71-kiro-hwd-nvidia-drm.rules` (`SUBSYSTEM=="module", KERNEL=="nvidia_drm",
+  TAG+="systemd"` → `sys-module-nvidia_drm.device`), `modules-load.d/kiro-hwd-nvidia.conf` (`nvidia_drm`),
+  `kiro-hwd-nvidia-drm.target` (`Wants=/After=` that device, `JobTimeoutSec=60s`) and
+  `display-manager.service.d/10-kiro-hwd-nvidia.conf` (`Wants=/After=` the target: soft, a driver that never loads
+  delays the login screen 60 s, never blocks it). Desktop: `10-kiro-hwd-kms.conf` drops the kms hook (unchanged);
+  PRIME: removed. Only a `10-kiro-hwd.conf` that starts with kiro-hwd's header is removed. Returns whether the
+  initramfs changed, so `drm-wait` runs `mkinitcpio -P` only then (`--no-initramfs` for the installer).
+- `drm_wait_skip_reason()`: nothing without an installed `nvidia(-NNNxx)-utils` or a GPU that needs it (the free
+  boot entry, VMs). `--once` uses `/var/lib/kiro-hwd/drm-wait-done`. Test hooks `KIRO_HWD_ETC`,
+  `KIRO_HWD_DRM_WAIT_MARK`. `write_mkinitcpio()` and `NVIDIA_MODULES` are gone.
+- Proven first in kiro-hwd-nemesis 57b5b38 / kiro-iso-next (riker: live line 2 twice, fresh install with
+  line 2: Calamares ran drm-wait, initramfs 18 MB, nvidia_drm 5.08 s → sddm 5.87 s → Xorg on nvidia, 0 errors).
+- Tested on riker (Hyprland Caelestia SSD, RTX 2060, 3 screens, 620.73.04) from a working copy: the old file
+  removed, initramfs 20 MB, `nvidia_drm` device 4.66 s → target 4.66 s → sddm 6.27 s → Xorg 6.44 s on the nvidia
+  driver; two checked reboots, 0 pipe errors, 0 Xorg crashes.
+- 4 new tests (21 in all).
+
+### Files Modified
+- `usr/lib/kiro-hwd/kiro_hwd/apply.py`, `usr/lib/kiro-hwd/kiro_hwd/cli.py`, `tests/test_kiro_hwd.py`
+- `README.md`, `CHANGELOG.md`; build dir: `kiro-hwd.install` (post_upgrade `drm-wait --once`)
+
+## 2026.11.30
+
+### What Changed
 - Synced with upstream CachyOS chwd `93a2117..90ece32`. No card was added or removed: the four NVIDIA ID lists are
   unchanged, so every machine lands on the same profile as before. Only the pin in `ids/UPSTREAM` moves.
 

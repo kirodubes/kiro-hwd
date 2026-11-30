@@ -1,12 +1,14 @@
 """Turn a Choice into a package list and the system changes that go with it."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
 from .profiles import Choice, Prime
 
-MKINITCPIO_DIR = Path("/etc/mkinitcpio.conf.d")
+ETC = Path("/etc")
+MKINITCPIO_DIR = ETC / "mkinitcpio.conf.d"
 MODPROBE_DIR = Path("/etc/modprobe.d")
 MODPROBE_FILE = "10-kiro-hwd-nvidia.conf"
 # Fine-grained runtime D3: Turing laptops need it set; Ampere+ get it from the driver default, older cards
@@ -22,9 +24,16 @@ FLIP_FIX = (
     "options nvidia_modeset opportunistic_flip_sync=0\n"
 )
 STATE_FILE = Path("/var/lib/kiro-hwd/state")
-NVIDIA_MODULES = "MODULES+=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)\n"
 DROP_KMS_HOOK = "HOOKS=(${HOOKS[@]/kms/})\n"
 HEADER = "# Written by kiro-hwd. Removed or rewritten on the next kiro-hwd install.\n"
+# The display manager waits for nvidia_drm instead of the modules going into the initramfs (no early KMS): the same
+# idea as CachyOS's drm-module-awaiter (chwd ea6252d, 2026-09-27) and the Arch wiki's "Xorg fails during boot".
+# Early KMS breaks hibernation and adds ~30 MB to every initramfs. Before this, SDDM's X server could start while the
+# driver was still loading and crash ("Failed to read display number from pipe", riker 2026-11-30).
+DRM_WAIT_TARGET = "kiro-hwd-nvidia-drm.target"
+DRM_WAIT_TIMEOUT = 60  # seconds: a driver that never loads must not hold the login screen back for long
+DRM_WAIT_MARK = Path("/var/lib/kiro-hwd/drm-wait-done")  # `drm-wait --once` ran: a removed file stays removed
+OLD_EARLY_KMS = "10-kiro-hwd.conf"  # MODULES+=(nvidia …) written by kiro-hwd up to 26.11-06
 # Driver packages of another NVIDIA branch block an install; kiro-hwd never removes them itself.
 DRIVER_PREFIXES = ("nvidia", "lib32-nvidia", "opencl-nvidia", "lib32-opencl-nvidia")
 
@@ -57,19 +66,63 @@ def installed_packages() -> set[str]:
     return set(out.split())
 
 
-def write_mkinitcpio(choice: Choice, conf_dir: Path = MKINITCPIO_DIR) -> list[Path]:
-    """Load the NVIDIA modules early; on a desktop also drop the kms hook so nouveau can't grab the card first."""
+def drm_wait_files(etc: Path = ETC) -> dict[Path, str]:
+    """The files that make the display manager wait for nvidia_drm, with their text."""
+    return {
+        # udev turns the loaded module into a systemd device unit: sys-module-nvidia_drm.device
+        etc / "udev/rules.d/71-kiro-hwd-nvidia-drm.rules":
+            HEADER + 'ACTION=="add", SUBSYSTEM=="module", KERNEL=="nvidia_drm", TAG+="systemd"\n',
+        # load it during early boot (systemd-modules-load), not only when udev gets to the card
+        etc / "modules-load.d/kiro-hwd-nvidia.conf": HEADER + "nvidia_drm\n",
+        etc / f"systemd/system/{DRM_WAIT_TARGET}": (
+            HEADER + "[Unit]\nDescription=Wait for the NVIDIA DRM driver before the login screen (kiro-hwd)\n"
+            "Wants=sys-module-nvidia_drm.device\nAfter=sys-module-nvidia_drm.device\n"
+            f"JobTimeoutSec={DRM_WAIT_TIMEOUT}s\n"),
+        # Wants (soft): when the driver never loads, the target times out and the login screen starts anyway
+        etc / "systemd/system/display-manager.service.d/10-kiro-hwd-nvidia.conf":
+            HEADER + f"[Unit]\nWants={DRM_WAIT_TARGET}\nAfter={DRM_WAIT_TARGET}\n",
+    }
+
+
+def write_drm_wait(choice: Choice, etc: Path = ETC) -> tuple[list[Path], list[Path], bool]:
+    """Make the display manager wait for nvidia_drm; on a desktop drop the kms hook so nouveau stays out of the
+    initramfs. Return (written, removed, initramfs_changed). kiro-hwd's own old early-KMS file goes."""
+    written, removed = [], []
+    for path, text in drm_wait_files(etc).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        written.append(path)
+    conf_dir = etc / "mkinitcpio.conf.d"
     conf_dir.mkdir(parents=True, exist_ok=True)
-    modules = conf_dir / "10-kiro-hwd.conf"
+    old = conf_dir / OLD_EARLY_KMS
+    if old.is_file() and old.read_text().startswith(HEADER):
+        old.unlink()
+        removed.append(old)
     kms = conf_dir / "10-kiro-hwd-kms.conf"
-    modules.write_text(HEADER + NVIDIA_MODULES)
-    written = [modules]
+    before = kms.read_text() if kms.is_file() else None
     if choice.prime:
         kms.unlink(missing_ok=True)
+        if before is not None:
+            removed.append(kms)
     else:
         kms.write_text(HEADER + DROP_KMS_HOOK)
         written.append(kms)
-    return written
+    after = kms.read_text() if kms.is_file() else None
+    return written, removed, bool(removed) or before != after
+
+
+def nvidia_driver_installed(installed: set[str]) -> bool:
+    """True when a proprietary NVIDIA driver is installed (nvidia-utils or a legacy nvidia-NNNxx-utils)."""
+    return any(re.fullmatch(r"nvidia(-\d+xx)?-utils", pkg) for pkg in installed)
+
+
+def drm_wait_skip_reason(choice: Choice, installed: set[str]) -> str | None:
+    """Why `kiro-hwd drm-wait` writes nothing, or None when it should write its files."""
+    if not nvidia_driver_installed(installed):
+        return "no NVIDIA driver installed"
+    if not choice.profile or not choice.profile.packages:
+        return "no GPU here needs the NVIDIA driver"
+    return None
 
 
 def needs_turing_power(choice: Choice, turing_ids: set[str]) -> bool:
