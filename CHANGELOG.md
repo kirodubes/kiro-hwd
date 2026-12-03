@@ -18,7 +18,9 @@
 - Man page: `drm-wait` documented, `install` updated. Two new tests (23 pass), ruff clean.
 - Tested on riker (RTX 2060 + Intel, 2026-12-03): driver removed → files cleaned, SDDM 5.5 s after boot (no wait);
   driver back with `kiro-hwd install` → files back, SDDM 5.6 s. Same day: with a screen on the motherboard HDMI and
-  the BIOS starting the iGPU, drm-wait alone is enough; no `PrimaryGPU` file needed.
+  the BIOS starting the iGPU, drm-wait alone is enough on Wayland (Hyprland lights all three screens); no
+  `PrimaryGPU` file needed. Under X11 it is not: on the Kiro 26.12.03 ISO install (XFCE) X runs on the Intel iGPU
+  and the two screens on the RTX 2060 stay black. Mixed setups only (P3); real users plug every screen into NVIDIA.
 
 ### Files Modified
 - `usr/lib/kiro-hwd/kiro_hwd/apply.py`, `usr/lib/kiro-hwd/kiro_hwd/cli.py`
