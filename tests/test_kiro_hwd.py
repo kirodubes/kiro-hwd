@@ -192,6 +192,50 @@ class ApplyTests(unittest.TestCase):
         self.assertFalse(dropin.exists())
         self.assertIn("Wrote", run())
 
+    def _hwd(self, sysfs, argv, installed):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest import mock
+
+        from kiro_hwd import cli
+        env = {"KIRO_HWD_SYSFS": str(sysfs), "KIRO_HWD_CHASSIS": "3", "KIRO_HWD_ETC": str(self.root / "etc"),
+               "KIRO_HWD_MODPROBE_DIR": str(self.root / "modprobe"),
+               "KIRO_HWD_DRM_WAIT_MARK": str(self.root / "drm-wait-done")}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), redirect_stdout(out), mock.patch("os.geteuid", return_value=0), \
+                mock.patch.object(apply, "installed_packages", return_value=installed):
+            self.assertEqual(cli.main(argv), 0)
+        return out.getvalue()
+
+    def test_drm_wait_removes_its_files_when_the_driver_is_gone(self):
+        nvidia = fake_sysfs(self.root / "sys", ("0000:01:00.0", "0x10de", "0x1f08", "0x030000"))
+        etc, mark = self.root / "etc", self.root / "drm-wait-done"
+        self.assertIn("Wrote", self._hwd(nvidia, ["drm-wait", "--no-initramfs", "--once"], {"nvidia-utils"}))
+        own = etc / "systemd/system/display-manager.service.d/20-mine.conf"
+        own.write_text("[Unit]\n")
+        out = self._hwd(nvidia, ["drm-wait", "--no-initramfs"], set())
+        self.assertIn("Nothing to write (no NVIDIA driver installed)", out)
+        self.assertEqual(out.count("Removed"), 5)
+        for path in apply.drm_wait_files(etc):
+            self.assertFalse(path.exists(), path)
+        self.assertFalse((etc / "mkinitcpio.conf.d/10-kiro-hwd-kms.conf").exists())
+        self.assertFalse(mark.exists())
+        self.assertTrue(own.is_file())
+        self.assertNotIn("Removed", self._hwd(nvidia, ["drm-wait", "--no-initramfs"], set()))
+
+    def test_install_without_nvidia_removes_the_drm_wait_files_but_not_on_dry_run(self):
+        nvidia = fake_sysfs(self.root / "sys", ("0000:01:00.0", "0x10de", "0x1f08", "0x030000"))
+        intel = fake_sysfs(self.root / "sys-intel", ("0000:00:02.0", "0x8086", "0x5912", "0x030000"))
+        self._hwd(nvidia, ["drm-wait", "--no-initramfs"], {"nvidia-utils"})
+        dropin = self.root / "etc/systemd/system/display-manager.service.d/10-kiro-hwd-nvidia.conf"
+        self.assertIn("Nothing to install.", self._hwd(intel, ["install", "--dry-run"], set()))
+        self.assertTrue(dropin.is_file())
+        out = self._hwd(intel, ["install"], set())
+        self.assertIn("Nothing to install.", out)
+        self.assertIn("mkinitcpio -P", out)
+        self.assertFalse(dropin.exists())
+
     def test_turing_list_has_gpus_only(self):
         turing = profiles.load_id_file(DATA / "turing.ids")
         self.assertTrue({"1f95", "1f08", "2191"} <= turing)

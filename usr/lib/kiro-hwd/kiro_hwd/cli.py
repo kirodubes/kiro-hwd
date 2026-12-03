@@ -50,6 +50,19 @@ def _etc() -> Path:
     return Path(os.environ.get("KIRO_HWD_ETC", str(apply.ETC)))
 
 
+def _drm_wait_mark() -> Path:
+    return Path(os.environ.get("KIRO_HWD_DRM_WAIT_MARK", str(apply.DRM_WAIT_MARK)))
+
+
+def _remove_drm_wait(mark: Path) -> bool:
+    # Also forget the "done once" mark, or `drm-wait --once` would skip a later reinstalled driver.
+    removed = apply.remove_drm_wait(_etc())
+    _print_drm_wait([], removed)
+    if removed:
+        mark.unlink(missing_ok=True)
+    return any(p.name == "10-kiro-hwd-kms.conf" for p in removed)
+
+
 def _print_drm_wait(written: list[Path], removed: list[Path]) -> None:
     for path in written:
         print(f"Wrote    {path}")
@@ -113,14 +126,17 @@ def cmd_flip_fix(args: argparse.Namespace) -> int:
 
 def cmd_drm_wait(args: argparse.Namespace) -> int:
     """Make the login screen wait for the installed NVIDIA driver (offline; the installer and upgrades run it)."""
-    mark = Path(os.environ.get("KIRO_HWD_DRM_WAIT_MARK", str(apply.DRM_WAIT_MARK)))
+    mark = _drm_wait_mark()
     if args.once and mark.exists():
         print(f"Nothing to do (done once before, see {mark})")
         return 0
     choice, _prime, _gpus = _choice(_data_dir())
     reason = apply.drm_wait_skip_reason(choice, apply.installed_packages())
     if reason:
-        print(f"Nothing to do ({reason})")
+        print(f"Nothing to write ({reason})")
+        # Without an NVIDIA driver or GPU the login screen must not wait for nvidia_drm (60 s per boot).
+        if _remove_drm_wait(mark) and not args.no_initramfs and _etc() == apply.ETC:
+            subprocess.run(["mkinitcpio", "-P"], check=True)
         return 0
     etc = _etc()
     written, removed, initramfs = apply.write_drm_wait(choice, etc)
@@ -150,6 +166,9 @@ def cmd_install(args: argparse.Namespace) -> int:
     _print_choice(choice, gpus)
     if not choice.profile or not choice.profile.packages:
         print("Nothing to install.")
+        # A machine that had NVIDIA (moved SSD, card taken out) must not keep waiting for nvidia_drm.
+        if not args.dry_run and _remove_drm_wait(_drm_wait_mark()):
+            print("Run mkinitcpio -P to put the kms hook back in the initramfs.")
         return 0
 
     etc_conf = Path("/etc/pacman.conf")

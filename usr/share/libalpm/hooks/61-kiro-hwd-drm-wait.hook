@@ -1,0 +1,13 @@
+# When the NVIDIA driver is removed, drop kiro-hwd's drm-wait files, or the login screen waits 60 s for
+# nvidia_drm at every boot. Runs before 90-mkinitcpio-install.hook, which rebuilds the initramfs after DKMS
+# (that also puts back the kms hook kiro-hwd had dropped). On a machine that still has a driver this is a no-op.
+[Trigger]
+Operation = Remove
+Type = Package
+Target = nvidia-utils
+Target = nvidia-*xx-utils
+
+[Action]
+Description = kiro-hwd: stop waiting for the NVIDIA driver...
+When = PostTransaction
+Exec = /usr/bin/kiro-hwd drm-wait --no-initramfs

@@ -1,5 +1,30 @@
 # CHANGELOG
 
+## 2026.12.03
+
+### What Changed
+- **A machine that no longer has NVIDIA stops waiting for the NVIDIA driver at login.** When the SSD moves to a PC
+  without NVIDIA, the card is taken out, or the driver is removed, kiro-hwd's drm-wait files stayed: the login screen
+  waited up to 60 s for `nvidia_drm` at every boot and `modules-load` failed on it. Now `kiro-hwd install` (no
+  NVIDIA GPU) and `kiro-hwd drm-wait` (no NVIDIA driver or GPU) remove them, and a new pacman hook runs that cleanup
+  when nvidia-utils is removed. Made and tested in kiro-hwd-nemesis 26.12-01 first.
+
+### Technical Details
+- `apply.remove_drm_wait()` removes the four drm-wait files and `10-kiro-hwd-kms.conf`, only when they carry
+  kiro-hwd's header. `drm-wait` and `install` (not `--dry-run`) call it when there is nothing to write, and also drop
+  the `--once` mark so a driver reinstalled through pacman gets drm-wait again.
+- `usr/share/libalpm/hooks/61-kiro-hwd-drm-wait.hook`: Remove of `nvidia-utils` / `nvidia-*xx-utils` →
+  `kiro-hwd drm-wait --no-initramfs`, before `90-mkinitcpio-install.hook` rebuilds the initramfs (kms hook back).
+- Man page: `drm-wait` documented, `install` updated. Two new tests (23 pass), ruff clean.
+- Tested on riker (RTX 2060 + Intel, 2026-12-03): driver removed → files cleaned, SDDM 5.5 s after boot (no wait);
+  driver back with `kiro-hwd install` → files back, SDDM 5.6 s. Same day: with a screen on the motherboard HDMI and
+  the BIOS starting the iGPU, drm-wait alone is enough; no `PrimaryGPU` file needed.
+
+### Files Modified
+- `usr/lib/kiro-hwd/kiro_hwd/apply.py`, `usr/lib/kiro-hwd/kiro_hwd/cli.py`
+- `usr/share/libalpm/hooks/61-kiro-hwd-drm-wait.hook` (new), `usr/share/man/man8/kiro-hwd.8`
+- `tests/test_kiro_hwd.py`, `CHANGELOG.md`
+
 ## 2026.11.30
 
 ### What Changed

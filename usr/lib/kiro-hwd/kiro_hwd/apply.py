@@ -111,6 +111,16 @@ def write_drm_wait(choice: Choice, etc: Path = ETC) -> tuple[list[Path], list[Pa
     return written, removed, bool(removed) or before != after
 
 
+def remove_drm_wait(etc: Path = ETC) -> list[Path]:
+    """Remove kiro-hwd's own drm-wait files and kms drop-in (header-marked only); return what was removed."""
+    removed = []
+    for path in [*drm_wait_files(etc), etc / "mkinitcpio.conf.d" / "10-kiro-hwd-kms.conf"]:
+        if path.is_file() and path.read_text().startswith(HEADER):
+            path.unlink()
+            removed.append(path)
+    return removed
+
+
 def nvidia_driver_installed(installed: set[str]) -> bool:
     """True when a proprietary NVIDIA driver is installed (nvidia-utils or a legacy nvidia-NNNxx-utils)."""
     return any(re.fullmatch(r"nvidia(-\d+xx)?-utils", pkg) for pkg in installed)
