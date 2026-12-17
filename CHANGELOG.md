@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 2026.12.17
+
+### What Changed
+- Reviewed upstream CachyOS chwd `90ece32..5ef1c2a` (5 commits). No NVIDIA ID list changed, so no card moves to
+  another driver; only the upstream pin moves. Nothing changes for users, so no build for this alone.
+
+### Technical Details
+- Not taken: intel-lpmd limited to portable chassis and Arrow Lake-H added (`5ef1c2a`, `af08b37`), MSI Claw
+  intel-lpmd config (`f604958`, needs the cachyos-only `cachyos-handheld` files). kiro-hwd only picks NVIDIA drivers.
+- Not taken: the fixed Turing `lspci` grep for `nvidia-powerd` (`879efbd`). kiro-hwd finds Turing through its own
+  `turing.ids` and never enables `nvidia-powerd`, so it never had that bug.
+- `3c4bf33` (bus ID in the device listing) is chwd code only.
+
+### Files Modified
+- `usr/share/kiro-hwd/ids/UPSTREAM`, `CHANGELOG.md`
+
 ## 2026.12.03
 
 ### What Changed
